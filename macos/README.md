@@ -1,7 +1,7 @@
 # Matterhorn (custom build) for macOS
 
 Built by GitHub Actions (`.github/workflows/build-macos.yml`) for macOS 13 Ventura
-or later, Intel (`x86_64`) and Apple Silicon (`arm64`).
+or later, Intel (`x86_64`).
 
 ## Install
 
