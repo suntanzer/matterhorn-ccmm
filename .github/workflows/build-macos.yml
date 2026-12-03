@@ -1,0 +1,51 @@
+name: build-macos
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-14
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.6.7"
+          cabal-version: "latest"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.local/state/cabal/store
+            dist-newstyle
+          key: ${{ matrix.runner }}-ghc967-${{ hashFiles('**/*.cabal', 'cabal.project') }}-${{ github.sha }}
+          restore-keys: ${{ matrix.runner }}-ghc967-
+      - run: cabal update
+      - run: cabal build -j exe:matterhorn
+      - name: Package
+        run: |
+          set -eu
+          BIN=$(cabal list-bin exe:matterhorn)
+          OUT=out/matterhorn-macos-${{ matrix.arch }}
+          mkdir -p "$OUT"
+          cp "$BIN" "$OUT/matterhorn"
+          strip "$OUT/matterhorn"
+          cp macos/README.md macos/theme.ini macos/char_widths.txt "$OUT/"
+          file "$OUT/matterhorn"
+          otool -l "$OUT/matterhorn" | grep -A4 LC_BUILD_VERSION | head -6
+          "$OUT/matterhorn" --version
+          tar -C out -czf matterhorn-macos-${{ matrix.arch }}.tar.gz matterhorn-macos-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matterhorn-macos-${{ matrix.arch }}
+          path: matterhorn-macos-${{ matrix.arch }}.tar.gz

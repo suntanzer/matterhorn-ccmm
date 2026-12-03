@@ -1,0 +1,6 @@
+packages: submodules/mattermost-api/
+          submodules/mattermost-api-qc/
+          submodules/aspell-pipe/
+jobs: 1
+package matterhorn
+  ghc-options: -Werror

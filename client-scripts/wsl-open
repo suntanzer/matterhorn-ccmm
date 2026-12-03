@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Open a Matterhorn link or downloaded attachment from WSL.
+set -euo pipefail
+
+if [[ $# != 1 || -z $1 ]]; then
+    printf 'Usage: %s URL-or-file\n' "${0##*/}" >&2
+    exit 2
+fi
+
+case "$1" in
+    [hH][tT][tT][pP]://*|[hH][tT][tT][pP][sS]://*|mailto:*)
+        if command -v wslview >/dev/null 2>&1; then
+            exec wslview "$1"
+        fi
+        target=$1
+        ;;
+    *)
+        path=$1
+        [[ $path == /* ]] || path="$PWD/$path"
+        [[ -e $path ]] || { printf 'No such file: %s\n' "$path" >&2; exit 1; }
+        # Windows apps open a plain C:\ path more reliably than a
+        # \\wsl$ share, so hand them a copy in the Windows temp folder.
+        wintemp=$(wslpath -u "$(/mnt/c/Windows/System32/cmd.exe /c 'echo %TEMP%' 2>/dev/null | tr -d '\r')")
+        dir="$wintemp/matterhorn"
+        mkdir -p "$dir"
+        cp -f -- "$path" "$dir/"
+        target=$(wslpath -w "$dir/$(basename -- "$path")")
+        ;;
+esac
+
+# explorer.exe exits 1 even when it opened the target; don't report that.
+/mnt/c/Windows/explorer.exe "$target" || true
