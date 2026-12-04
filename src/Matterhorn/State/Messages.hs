@@ -1165,7 +1165,10 @@ jumpToPost pId = withCurrentTeam $ \tId -> do
                   Just chan -> do
                       let mi = chan^.ccMessageInterface
                       setFocus tId cId
-                      case msg^.mOriginalPost >>= postRootId of
+                      -- In the collapsed view a post lives in its thread, so
+                      -- open the thread for roots as well as replies.
+                      let threadRoot = (msg^.mOriginalPost >>= postRootId) <|> (postId <$> msg^.mOriginalPost)
+                      case threadRoot of
                           Just root | interfaceShowsCollapsedThreads st mi ->
                               openThreadWindowWhen tId cId root
                                   ((== Just cId) <$> use (csCurrentChannelId tId)) $ \opened ->

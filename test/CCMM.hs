@@ -36,11 +36,20 @@ import           Matterhorn.TimeUtils ( justBefore, utcTimezone )
 import           Matterhorn.Topics
 import           Matterhorn.Draw.RichText ( fitColumnWidths )
 import           Matterhorn.Draw.RichText.Wrap ( breakText )
-import           Matterhorn.Types.RichText ( Block(Para), Inline(EUser), parseMarkdown, unBlocks, unInlines )
+import           Matterhorn.Types.RichText ( Block(Para), Inline(EUser), TeamBaseURL(..), TeamURLName(..), getPermalink, parseMarkdown, unBlocks, unInlines )
+import           Network.Mattermost.Types ( ServerBaseURL(..) )
 
 ccmmTests :: TestTree
 ccmmTests = testGroup "CCMM"
-    [ testCase "a username with a dot parses (no crash)" $
+    [ testCase "post and thread links are recognised" $ do
+        let base = TeamBaseURL (TeamURLName "fly") (ServerBaseURL "https://mm.example.com/")
+            pid = "pie67x4ppjnhun9mbd9my56rry"
+            hit = Just (TeamURLName "fly", PI $ Id pid)
+        getPermalink base ("https://mm.example.com/fly/pl/" <> pid) @?= hit
+        getPermalink base ("https://mm.example.com/fly/threads/" <> pid <> "?x=1") @?= hit
+        getPermalink base ("https://mm.example.com/other/pl/" <> pid) @?= Nothing
+        getPermalink base "https://mm.example.com/fly/pl/not-a-post-id" @?= Nothing
+    , testCase "a username with a dot parses (no crash)" $
         let inlines = [ i | Para is <- toList (unBlocks (parseMarkdown Nothing "hi @john.doe ok")), i <- toList (unInlines is) ]
         in assertBool (show inlines) (EUser "john.doe" `elem` inlines)
     , testCase "Chinese text breaks between characters" $

@@ -29,6 +29,7 @@ module Matterhorn.Types.RichText
 
   , TeamBaseURL(..)
   , TeamURLName(..)
+  , getPermalink
 
   , URL(..)
   , unURL
@@ -56,6 +57,7 @@ import           Data.Monoid (First(..))
 import qualified Data.Set as S
 import qualified Data.Sequence as Seq
 import           Data.Sequence ( (<|), viewl, viewr, ViewL((:<)), ViewR((:>)) )
+import           Data.Char ( isAsciiLower, isDigit )
 import qualified Data.Text as T
 import qualified Text.Parsec as P
 
@@ -387,12 +389,15 @@ getPermalink (TeamBaseURL tName (ServerBaseURL baseUrl)) url =
                      else baseUrl <> "/"
     in if not $ newBaseUrl `T.isPrefixOf` url
        then Nothing
-       else let rest = T.drop (T.length newBaseUrl) url
-                (tName', rawPIdStr) = T.breakOn "/pl/" rest
-                pIdStr = T.drop 4 rawPIdStr
-            in if tName == TeamURLName tName' && not (T.null pIdStr)
-               then Just (tName, PI $ Id pIdStr)
-               else Nothing
+       else let rest = T.takeWhile (`notElem` ("?#" :: String)) $ T.drop (T.length newBaseUrl) url
+                -- Post links: <team>/pl/<id>; thread links: <team>/threads/<id>.
+                match marker = let (tName', raw) = T.breakOn marker rest
+                                   pIdStr = T.dropWhileEnd (== '/') $ T.drop (T.length marker) raw
+                               in if tName == TeamURLName tName' && validPostId pIdStr
+                                  then Just (tName, PI $ Id pIdStr)
+                                  else Nothing
+                validPostId s = T.length s == 26 && T.all (\c -> isAsciiLower c || isDigit c) s
+            in match "/pl/" <|> match "/threads/"
 
 -- | Locate post hyperlinks in the block sequence and rewrite them as
 -- post permalinks.
