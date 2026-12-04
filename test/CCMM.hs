@@ -36,10 +36,14 @@ import           Matterhorn.TimeUtils ( justBefore, utcTimezone )
 import           Matterhorn.Topics
 import           Matterhorn.Draw.RichText ( fitColumnWidths )
 import           Matterhorn.Draw.RichText.Wrap ( breakText )
+import           Matterhorn.Types.RichText ( Block(Para), Inline(EUser), parseMarkdown, unBlocks, unInlines )
 
 ccmmTests :: TestTree
 ccmmTests = testGroup "CCMM"
-    [ testCase "Chinese text breaks between characters" $
+    [ testCase "a username with a dot parses (no crash)" $
+        let inlines = [ i | Para is <- toList (unBlocks (parseMarkdown Nothing "hi @john.doe ok")), i <- toList (unInlines is) ]
+        in assertBool (show inlines) (EUser "john.doe" `elem` inlines)
+    , testCase "Chinese text breaks between characters" $
         -- 8 columns = four CJK characters
         breakText 8 "根据规范第五条回复" @?= Just ("根据规范", "第五条回复")
     , testCase "a line never starts with closing punctuation" $

@@ -269,8 +269,10 @@ parseUsername :: (Monad m) => C.InlineParser m Inlines
 parseUsername = P.try $ do
     void $ C.symbol userSigilChar
     let chunk = C.satisfyWord (const True) <|> C.symbol '_' <|> C.symbol '-'
-        period = case C.tokenize "" "." of
-            [p] -> p
+        -- Newer commonmark versions append a LineEnd token, so pick the
+        -- period itself rather than expecting exactly one token.
+        period = case filter ((== C.Symbol '.') . C.tokType) (C.tokenize "" ".") of
+            (p:_) -> p
             _ -> error "BUG: parseUsername: failed to tokenize basic input"
     uts <- intersperse period <$> do
         c <- chunk
