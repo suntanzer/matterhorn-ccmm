@@ -83,9 +83,7 @@ installMessagesFromPosts mTId postCollection = do
   -- Add all posts in this collection to the global post cache
   updatePostMap mTId postCollection
 
-  mBaseUrl <- case mTId of
-      Nothing -> return Nothing
-      Just tId -> Just <$> getServerBaseUrl tId
+  mBaseUrl <- postBaseUrl mTId
 
   hostname <- use (csResources.crConn.cdHostnameL)
 
@@ -123,9 +121,7 @@ updatePostMap mTId postCollection = do
   -- list, since the former can contain other messages in threads that
   -- the server sent us, even if those messages are not part of the
   -- ordered post listing of "postsOrder."
-  mBaseUrl <- case mTId of
-      Nothing -> return Nothing
-      Just tId -> Just <$> getServerBaseUrl tId
+  mBaseUrl <- postBaseUrl mTId
 
   hostname <- use (csResources.crConn.cdHostnameL)
 

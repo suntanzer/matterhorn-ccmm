@@ -18,6 +18,7 @@ module Matterhorn.Types
   , Work(..)
   , handleEventWith
   , getServerBaseUrl
+  , postBaseUrl
   , serverBaseUrl
   , ConnectionInfo(..)
   , SidebarUpdate(..)
@@ -1816,6 +1817,14 @@ newState (StartupStateInfo {..}) =
                  , _csInputHistory                = startupStateInitialHistory
                  , _csHiddenChannelGroups         = mempty
                  }
+
+-- | The base URL used to recognise post links in a channel's messages.
+-- Direct and group channels have no team, so use the current team: links
+-- that bots send in DMs then still open inside Matterhorn.
+postBaseUrl :: Maybe TeamId -> MH (Maybe TeamBaseURL)
+postBaseUrl mTId = do
+    current <- use csCurrentTeamId
+    traverse getServerBaseUrl (mTId <|> current)
 
 getServerBaseUrl :: TeamId -> MH TeamBaseURL
 getServerBaseUrl tId = do

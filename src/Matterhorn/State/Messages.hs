@@ -199,9 +199,7 @@ editMessage new = do
     myId <- gets myUserId
     withChannel (new^.postChannelIdL) $ \chan -> do
         let mTId = chan^.ccInfo.cdTeamId
-        mBaseUrl <- case mTId of
-            Nothing -> return Nothing
-            Just tId -> Just <$> getServerBaseUrl tId
+        mBaseUrl <- postBaseUrl mTId
 
         hostname <- use (csResources.crConn.cdHostnameL)
 
@@ -605,9 +603,7 @@ addMessageToState doFetchMentionedUsers fetchAuthor newPostData = do
             return NoAction
         Just ch -> do
             let mTId = ch^.ccInfo.cdTeamId
-            mBaseUrl <- case mTId of
-                Nothing -> return Nothing
-                Just tId -> Just <$> getServerBaseUrl tId
+            mBaseUrl <- postBaseUrl mTId
 
             let cp = toClientPost hostname mBaseUrl new (new^.postRootIdL)
                 fromMe = (cp^.cpUser == (Just $ myUserId st)) &&
