@@ -18,7 +18,7 @@ import           Matterhorn.State.Channels
 import           Matterhorn.State.Teams ( setTeam )
 import           Matterhorn.State.ListWindow ( listWindowActivate )
 import           Matterhorn.State.Topics
-import           Matterhorn.State.ThreadWindow ( openThreadWindowWhen )
+import           Matterhorn.State.ThreadWindow ( loadOlderThreadReplies, openThreadWindowWhen )
 import           Matterhorn.Types
 
 import           Matterhorn.Events.EditNotifyPrefs ( handleEditNotifyPrefsEvent )
@@ -147,6 +147,8 @@ globalMouseHandler tId (MouseDown n button _ _) = do
             whenMode tId Main $ openBrowserThread tId pId
         ThreadBrowserBack ->
             whenMode tId Main $ backFromThreadBrowser tId
+        ThreadLoadOlder | button == Vty.BLeft ->
+            whenMode tId Main $ loadOlderThreadReplies tId
         ThreadBrowserFilter ->
             whenMode tId Main $ toggleSubtopicPicker tId
         ThreadBrowserFilterItem index ->

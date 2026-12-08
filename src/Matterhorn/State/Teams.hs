@@ -365,6 +365,8 @@ newTeamState config team chanList =
                  , _tsReactionEmojiListWindow  = nullEmojiListWindowState tId
                  , _tsChannelListSorting       = configChannelListSorting config
                  , _tsThreadInterface          = Nothing
+                 , _tsThreadOpenRequest        = Nothing
+                 , _tsThreadPager              = Nothing
                  , _tsMessageInterfaceFocus    = FocusCurrentChannel
                  }
 

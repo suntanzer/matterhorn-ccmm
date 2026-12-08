@@ -36,11 +36,11 @@ isSystemPost post = case postType post of
     _ -> True
 
 data ThreadSummary = ThreadSummary
-    { summaryReplyCount :: Maybe Int
-    , summaryLastReply :: Integer
-    , summaryLatest :: Maybe ThreadPreview
-    , summaryUnreadOverride :: Maybe Bool
-    , summaryRevision :: Integer
+    { summaryReplyCount :: !(Maybe Int)
+    , summaryLastReply :: !Integer
+    , summaryLatest :: !(Maybe ThreadPreview)
+    , summaryUnreadOverride :: !(Maybe Bool)
+    , summaryRevision :: !Integer
     } deriving (Eq, Show)
 
 emptyThreadSummary :: ThreadSummary

@@ -78,8 +78,10 @@ data LogThreadState =
                    , logThreadCommandChan :: STM.TChan LogCommand
                    -- ^ The channel on which the logging thread will
                    -- wait for logging commands.
-                   , logThreadMessageBuffer :: Seq.Seq LogMessage
+                   , logThreadMessageBuffer :: !(Seq.Seq LogMessage)
                    -- ^ The internal bounded log message buffer.
+                   -- Keep it strict so eviction also happens while file
+                   -- logging is off.
                    , logThreadMaxBufferSize :: Int
                    -- ^ The size bound of the logThreadMessageBuffer.
                    , logPreviousStopPoint :: LogMemory
@@ -111,7 +113,7 @@ startLoggingThread eventChan logChan maxBufferSize = do
                                       , logThreadEventChan = eventChan
                                       , logThreadCommandChan = logChan
                                       , logThreadMessageBuffer = mempty
-                                      , logThreadMaxBufferSize = maxBufferSize
+                                      , logThreadMaxBufferSize = max 0 maxBufferSize
                                       , logPreviousStopPoint = blankLogMemory
                                       }
     async $ void $ runStateT logThreadBody initialState
@@ -151,8 +153,9 @@ finishLog eventChan oldPath oldHandle = do
         writeBChan eventChan $ IEvent $ LoggingStopped oldPath
     modify $ \s ->
       let buf = logThreadMessageBuffer s
-          lastLm = Seq.index buf (Seq.length buf - 1) -- n.b. putLogEndMarker ensures buf not empty
-          stops = rememberOutputPoint oldPath lastLm $ logPreviousStopPoint s
+          stops = case Seq.viewr buf of
+              Seq.EmptyR -> logPreviousStopPoint s
+              _ Seq.:> lastLm -> rememberOutputPoint oldPath lastLm $ logPreviousStopPoint s
       in s { logThreadDestination = Nothing
            , logPreviousStopPoint = stops
            }
@@ -248,7 +251,7 @@ handleLogCommand (LogAMessage lm) = do
             -- Ensure that newSeq is always at most maxBufSize elements
             -- long.
             let newSeq = s Seq.|> lm
-                toDrop = Seq.length s - maxBufSize
+                toDrop = Seq.length newSeq - maxBufSize
             in Seq.drop toDrop newSeq
 
     -- Append the message to the internal buffer, maintaining the bound

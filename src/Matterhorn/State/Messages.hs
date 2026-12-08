@@ -13,6 +13,7 @@ module Matterhorn.State.Messages
   , asyncFetchMessagesForGap
   , asyncFetchMessagesSurrounding
   , fetchVisibleIfNeeded
+  , maintainMessageHistory
   , disconnectChannels
   , toggleMessageTimestamps
   , toggleCollapsedThreads
@@ -25,13 +26,14 @@ where
 import           Prelude ()
 import           Matterhorn.Prelude
 
-import           Brick.Main ( getVtyHandle, invalidateCache )
+import           Brick.Main ( getVtyHandle, invalidateCache, invalidateCacheEntry )
 import qualified Brick.Widgets.FileBrowser as FB
 import           Control.Exception ( SomeException, try )
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Foldable as F
 import qualified Data.HashMap.Strict as HM
+import           Data.Maybe ( mapMaybe )
 import qualified Data.Set as Set
 import qualified Data.Sequence as Seq
 import qualified Data.Text as T
@@ -45,7 +47,7 @@ import qualified Network.Mattermost.Endpoints as MM
 import           Network.Mattermost.Lenses
 import           Network.Mattermost.Types
 
-import           Matterhorn.CollapsedThreads ( collapsedChannelMessages )
+import           Matterhorn.CollapsedThreads ( ThreadSummary(..), collapsedChannelMessages, emptyThreadSummary )
 import           Matterhorn.Constants
 import           Matterhorn.State.Channels
 import           Matterhorn.State.ChannelList ( updateSidebar )
@@ -57,7 +59,7 @@ import           Matterhorn.State.Users
 import           Matterhorn.TimeUtils
 import           Matterhorn.Types
 import           Matterhorn.Types.Common ( sanitizeUserText )
-import           Matterhorn.Types.DirectionalSeq ( DirectionalSeq, SeqDirection )
+import           Matterhorn.Types.DirectionalSeq ( DirectionalSeq, SeqDirection, onDirectedSeq )
 
 
 -- ----------------------------------------------------------------------
@@ -126,6 +128,64 @@ toggleVerbatimBlockTruncation = do
 
 clearPendingFlags :: ChannelId -> MH ()
 clearPendingFlags c = csChannel(c).ccInfo.cdFetchPending .= False
+
+-- Keep a recent window for channels. A long scrollback session can
+-- move past it until the user leaves that channel or returns to the bottom.
+maintainMessageHistory :: MH Bool
+maintainMessageHistory = do
+    mTeam <- use csCurrentTeamId
+    active <- join <$> traverse (\tId -> use (csCurrentChannelId tId)) mTeam
+    channels <- HM.toList <$> use (csChannels.chanMap)
+    trimmed <- forM channels $ \(cId, ch) -> do
+        let mi = ch^.ccMessageInterface
+            browsing = active == Just cId && (mi^.miMode /= Compose || mi^.miMessageScroll > 0)
+        if browsing then return False else trimHistory cId mi
+    -- The lookup cache also contains parents, search results and recent
+    -- WebSocket replies. Keep only the entries used by retained views.
+    timelines <- map (^.ccMessageInterface.miMessages) . HM.elems <$> use (csChannels.chanMap)
+    lists <- map (^.tsPostListWindow.postListPosts) . HM.elems <$> use csTeams
+    let visibleIds = Set.fromList $ mapMaybe messagePostId $ concatMap toList timelines
+        referenced = Set.fromList $
+            [pId | msgs <- timelines <> lists, msg <- toList msgs
+                 , pId <- catMaybes [messagePostId msg, (msg^.mOriginalPost >>= postRootId)]]
+    cached <- use csPostMap
+    let discarded = filter (`Set.notMember` referenced) (HM.keys cached)
+    unless (null discarded) $ do
+        csPostMap .= HM.filterWithKey (\pId _ -> pId `Set.member` referenced) cached
+        mapM_ invalidateMessageRenderingCacheByPostId discarded
+    summaries <- use csChannelThreadSummaries
+    let keepSummary pId summary
+            | pId `Set.member` visibleIds = Just summary
+            | otherwise = (\unread -> emptyThreadSummary { summaryUnreadOverride = Just unread })
+                          <$> summaryUnreadOverride summary
+        !compact = HM.mapMaybeWithKey keepSummary summaries
+    csChannelThreadSummaries .= compact
+    return $ or trimmed
+
+trimHistory :: ChannelId -> ChannelMessageInterface -> MH Bool
+trimHistory cId mi =
+    case messagesHead retained of
+        Just first | excess > 0 -> do
+            uuid <- generateUUID
+            let gap = newMessageOfType "Load older messages  ↥↥↥" (C UnknownGapBefore) (justBefore $ first^.mDate)
+                          & mMessageId .~ Just (MessageUUID uuid)
+                !recent = if isGap first then retained else addMessage gap retained
+                sel = mi^.miMessageSelect
+            forM_ (onDirectedSeq (Seq.take excess) messages) $ \msg ->
+                forM_ (msg^.mMessageId) $ mh . invalidateCacheEntry . RenderedMessage
+            csChannelMessageInterface(cId).miMessages .= recent
+            csChannelMessageInterface(cId).miMessageScroll .= 0
+            case sel of
+                MessageSelectState (Just mId) | isNothing (findMessage mId recent) ->
+                    channelMessageSelect(cId) .= MessageSelectState (messagesHead recent >>= (^.mMessageId))
+                _ -> return ()
+            invalidateChannelRenderingCache cId
+            return True
+        _ -> return False
+    where
+        messages = mi^.miMessages
+        excess = messagesLength messages - (numScrollbackPosts + messageFetchPageSize)
+        retained = messagesDrop excess messages
 
 addEndGap :: ChannelId -> MH ()
 addEndGap cId = withChannel cId $ \chan ->
@@ -201,7 +261,8 @@ editMessage new = do
         let mTId = chan^.ccInfo.cdTeamId
         mBaseUrl <- postBaseUrl mTId
 
-        hostname <- use (csResources.crConn.cdHostnameL)
+        !hostname <- use (csResources.crConn.cdHostnameL)
+        currentTeam <- use csCurrentTeamId
 
         let (msg, mentionedUsers) = clientPostToMessage (toClientPost hostname mBaseUrl new (new^.postRootIdL))
             isEditedMessage m = m^.mMessageId == Just (MessagePostId $ new^.postIdL)
@@ -211,7 +272,7 @@ editMessage new = do
         invalidateChannelRenderingCache $ new^.postChannelIdL
         invalidateMessageRenderingCacheByPostId $ postId new
 
-        editPostInOpenThread mTId new msg
+        editPostInOpenThread (mTId <|> currentTeam) new msg
 
         fetchMentionedUsers mentionedUsers
 
@@ -233,7 +294,8 @@ deleteMessage new = do
     chan %= adjustUpdated new
 
     withChannel (new^.postChannelIdL) $ \ch -> do
-        case ch^.ccInfo.cdTeamId of
+        currentTeam <- use csCurrentTeamId
+        case (ch^.ccInfo.cdTeamId) <|> currentTeam of
             Nothing -> return ()
             Just tId -> deletePostFromOpenThread tId new
 
@@ -252,12 +314,10 @@ deletePostFromOpenThread tId p = do
     -- need to close down the window.
     threadInterfaceDeleteWhere tId (p^.postChannelIdL) isDeletedMessage
 
-    ti <- use (csTeam(tId).tsThreadInterface)
-    when (isJust ti) $ do
-        isEmpty <- threadInterfaceEmpty tId
-        when isEmpty $ do
-            closeThreadWindow tId
-            postInfoMessage "The thread you were viewing was deleted."
+    root <- preuse (maybeThreadInterface(tId)._Just.miRootPostId)
+    when (root == Just (postId p)) $ do
+        closeThreadWindow tId
+        postInfoMessage "The thread you were viewing was deleted."
 
 addNewPostedMessage :: PostToAdd -> MH ()
 addNewPostedMessage p = do
@@ -393,7 +453,11 @@ addObtainedMessagesWith collapsed cId reqCnt addTrailingGap posts = do
         -- usernames in the text of the messages which we need to use to
         -- submit a single batch request for user metadata so we don't
         -- submit one request per mention.
-        void $ installMessagesFromPosts mTId posts
+        let cachedPosts
+                | collapsed = Posts (HM.intersection (postsPosts posts) $ HM.fromList [(pId, ()) | pId <- pIdList])
+                                    (postsOrder posts)
+                | otherwise = posts
+        void $ installMessagesFromPosts mTId cachedPosts
 
         -- Add all the new *unique* posts into the existing channel
         -- corpus, generating needed fetches of data associated with
@@ -606,6 +670,7 @@ addMessageToState doFetchMentionedUsers fetchAuthor newPostData = do
             mBaseUrl <- postBaseUrl mTId
 
             let cp = toClientPost hostname mBaseUrl new (new^.postRootIdL)
+                hiddenReply = isJust (postRootId new) && channelShowsCollapsedThreads st cId
                 fromMe = (cp^.cpUser == (Just $ myUserId st)) &&
                          (isNothing $ cp^.cpUserOverride)
                 userPrefs = st^.csResources.crUserPreferences
@@ -671,7 +736,7 @@ addMessageToState doFetchMentionedUsers fetchAuthor newPostData = do
                     invalidateChannelRenderingCache cId
                     invalidateMessageRenderingCacheByPostId $ postId new
                     csChannels %= modifyChannelById cId
-                      ((ccMessageInterface.miMessages %~ addMessage msg') .
+                      ((if hiddenReply then id else ccMessageInterface.miMessages %~ addMessage msg') .
                        (if not ignoredJoinLeaveMessage then adjustUpdated new else id) .
                        maybeIncrementMessageCounts currCId .
                        (\c -> if currCId == Just cId
@@ -706,13 +771,14 @@ addMessageToState doFetchMentionedUsers fetchAuthor newPostData = do
                     -- channel. If the message isn't there, fetch it. If
                     -- we have to fetch it, don't post this message to the
                     -- channel until we have fetched the parent.
-                    case cp^.cpInReplyToPost of
+                    case if hiddenReply then Nothing else cp^.cpInReplyToPost of
                         Just parentId ->
                             case getMessageForPostId st parentId of
                                 Nothing -> do
                                     doAsyncChannelMM Preempt cId
-                                        (\s _ -> MM.mmGetThread parentId s)
-                                        (\_ p -> Just $ Work "addMessageToState[2]" $ updatePostMap mTId p)
+                                        (\s _ -> MM.mmGetPost parentId s)
+                                        (\_ parent -> Just $ Work "addMessageToState[2]" $
+                                            updatePostMap mTId $ Posts (HM.singleton parentId parent) (Seq.singleton parentId))
                                 _ -> return ()
                         _ -> return ()
 
@@ -754,16 +820,13 @@ addPostToOpenThread (Just tId) new msg =
 
 editPostInOpenThread :: Maybe TeamId -> Post -> Message -> MH ()
 editPostInOpenThread Nothing _ _ = return ()
-editPostInOpenThread (Just tId) new msg =
-     case postRootId new of
-        Nothing -> return ()
-        Just parentId -> do
-            mRoot <- preuse (maybeThreadInterface(tId)._Just.miRootPostId)
-            when (mRoot == Just parentId) $ do
-                mhLog LogGeneral "editPostInOpenThread: updating message"
-                let isEditedMessage m = m^.mMessageId == Just (MessagePostId $ new^.postIdL)
-                modifyEachThreadMessage tId (new^.postChannelIdL)
-                    (\m -> if isEditedMessage m then msg else m)
+editPostInOpenThread (Just tId) new msg = do
+    mRoot <- preuse (maybeThreadInterface(tId)._Just.miRootPostId)
+    when (mRoot == Just (fromMaybe (postId new) (postRootId new))) $
+        modifyEachThreadMessage tId (postChannelId new) $ \m ->
+            if m^.mMessageId == Just (MessagePostId $ postId new)
+            then msg & mFlagged .~ (m^.mFlagged)
+            else m
 
 -- | PostProcessMessageAdd is an internal value that informs the main
 -- code whether the user should be notified (e.g., ring the bell) or
@@ -1168,9 +1231,7 @@ jumpToPost pId = withCurrentTeam $ \tId -> do
                           Just root | interfaceShowsCollapsedThreads st mi ->
                               openThreadWindowWhen tId cId root
                                   ((== Just cId) <$> use (csCurrentChannelId tId)) $ \opened ->
-                                      when opened $ do
-                                          beginMessageSelect (unsafeThreadInterface tId)
-                                          unsafeThreadInterface(tId).miMessageSelect .= MessageSelectState (msg^.mMessageId)
+                                      when opened $ selectThreadPost tId pId
                           _ -> do
                               beginMessageSelect (csChannelMessageInterface(cId))
                               channelMessageSelect(cId) .= MessageSelectState (msg^.mMessageId)

@@ -139,7 +139,6 @@ module Matterhorn.Types
   , threadInterface
   , unsafeThreadInterface
   , maybeThreadInterface
-  , threadInterfaceEmpty
   , threadInterfaceDeleteWhere
   , modifyThreadMessages
   , modifyEachThreadMessage
@@ -172,6 +171,9 @@ module Matterhorn.Types
   , tsTopicsCollapsed
   , tsChannelListSorting
   , tsThreadInterface
+  , tsThreadOpenRequest
+  , tsThreadPager
+  , ThreadPager(..)
   , tsMessageInterfaceFocus
 
   , teamMode
@@ -204,6 +206,7 @@ module Matterhorn.Types
   , csCurrentChannelId
   , csCurrentTeamId
   , csPostMap
+  , csMessageHistoryTrimmedAt
   , csBridgeNow
   , csBridgeStatuses
   , csTopicData
@@ -1198,6 +1201,13 @@ data ConnectionStatus = Connected | Disconnected deriving (Eq)
 type ThreadInterface = MessageInterface Name PostId
 type ChannelMessageInterface = MessageInterface Name ()
 
+data ThreadPager = ThreadPager
+    { threadInstance :: !UUID
+    , threadOlderCursor :: !(Maybe (PostId, ServerTime))
+    , threadPageLoading :: !Bool
+    , threadJumpTarget :: !(Maybe PostId)
+    }
+
 data ChannelListOrientation =
     ChannelListLeft
     -- ^ Show the channel list to the left of the message area.
@@ -1244,15 +1254,16 @@ data ChatState =
               , _csHiddenChannelGroups :: HM.HashMap TeamId (Set ChannelListGroupLabel)
               -- ^ The set of channel list groups that are currently
               -- collapsed in the sidebar.
-              , _csPostMap :: HashMap PostId Message
+              , _csPostMap :: !(HashMap PostId Message)
               -- ^ The map of post IDs to messages. This allows us to
               -- access messages by ID without having to linearly scan
               -- channel message lists.
+              , _csMessageHistoryTrimmedAt :: !Integer
               , _csBridgeNow :: Integer
               , _csBridgeStatuses :: BridgeStatuses
               , _csTopicData :: Maybe TopicData
-              , _csChannelThreadSummaries :: HashMap PostId ThreadSummary
-              , _csChannelThreadRevision :: Integer
+              , _csChannelThreadSummaries :: !(HashMap PostId ThreadSummary)
+              , _csChannelThreadRevision :: !Integer
               , _csChannelViewRevision :: Integer
               , _csTopicsLoading :: Bool
               , _csTopicsFetchedAt :: Maybe Integer
@@ -1346,6 +1357,8 @@ data TeamState =
               -- ^ How to sort channels in this team's channel list
               -- groups
               , _tsThreadInterface :: Maybe ThreadInterface
+              , _tsThreadOpenRequest :: !(Maybe UUID)
+              , _tsThreadPager :: !(Maybe ThreadPager)
               -- ^ The thread interface for this team for participating
               -- in a single thread
               , _tsMessageInterfaceFocus :: MessageInterfaceFocus
@@ -1801,6 +1814,7 @@ newState (StartupStateInfo {..}) =
                  , _csMe                          = startupStateConnectedUser
                  , _csChannels                    = noChannels
                  , _csPostMap                     = HM.empty
+                 , _csMessageHistoryTrimmedAt      = 0
                  , _csBridgeNow                   = 0
                  , _csBridgeStatuses              = mempty
                  , _csTopicData                    = Nothing
@@ -2078,12 +2092,16 @@ isMine st msg =
         _ -> False
 
 getMessageForPostId :: ChatState -> PostId -> Maybe Message
-getMessageForPostId st pId = st^.csPostMap.at(pId)
+getMessageForPostId st pId = (st^.csPostMap.at(pId)) <|> listToMaybe
+    [ root | team <- HM.elems (st^.csTeams)
+           , Just ti <- [team^.tsThreadInterface]
+           , ti^.miRootPostId == pId
+           , Just root <- [findMessage (MessagePostId pId) (ti^.miMessages)] ]
 
 getParentMessage :: ChatState -> Message -> Maybe Message
 getParentMessage st msg
     | InReplyTo pId <- msg^.mInReplyToMsg
-      = st^.csPostMap.at(pId)
+      = getMessageForPostId st pId
     | otherwise = Nothing
 
 getReplyRootMessage :: Message -> MH Message
@@ -2322,13 +2340,6 @@ unsafeThreadInterface tId = maybeThreadInterface(tId).singular _Just
 -- A safe version of unsafeThreadInterface.
 maybeThreadInterface :: TeamId -> Lens' ChatState (Maybe ThreadInterface)
 maybeThreadInterface tId = csTeam(tId).tsThreadInterface
-
-threadInterfaceEmpty :: TeamId -> MH Bool
-threadInterfaceEmpty tId = do
-    mLen <- preuse (maybeThreadInterface(tId)._Just.miMessages.to messagesLength)
-    case mLen of
-        Nothing -> return True
-        Just len -> return $ len == 0
 
 withThreadInterface :: TeamId -> ChannelId -> MH () -> MH ()
 withThreadInterface tId cId act = do

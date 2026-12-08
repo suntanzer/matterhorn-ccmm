@@ -47,6 +47,11 @@
 | `S-Home` | `select-oldest-message` | Scroll to top of message list |
 | `C-o` | `enter-url-open` | Select and open a URL from the current message list |
 
+# Thread Window
+| Keybinding | Event Name | Description |
+| ---------- | ---------- | ----------- |
+| `C-b` | `load-more` | Load the preceding page of replies in the focused thread |
+
 # Message Editing
 | Keybinding | Event Name | Description |
 | ---------- | ---------- | ----------- |

@@ -219,7 +219,7 @@ drawThreadWindow st tId browserThread = withDefAttr threadAttr body
 
         hs = getHighlightSet st tId
         rootTitle = do
-            root <- getMessageForPostId st (st^.ti.miRootPostId)
+            root <- findMessage (MessagePostId $ st^.ti.miRootPostId) (st^.ti.miMessages)
             return $ fst $ threadTitle $ root^.mMarkdownSource
         titleText = "📌 " <> fromMaybe "" rootTitle
         title = if browserThread then back <+> centeredTitle <+> spacer else centeredTitle
@@ -231,5 +231,11 @@ drawThreadWindow st tId browserThread = withDefAttr threadAttr body
                      (st^.ti.miRootPostId) (st^.csBridgeStatuses)
         statusLine = hCenter $ if T.null status then txt " " else fitText status
         focused = st^.csTeam(tId).tsMessageInterfaceFocus == FocusThread
-        body = title <=> statusLine <=> hBorder <=> messageUI
+        older = case st^.csTeam(tId).tsThreadPager of
+            Just pager | isJust (threadOlderCursor pager) -> hCenter $
+                if threadPageLoading pager
+                then txt "正在加载更早回复…"
+                else clickable ThreadLoadOlder $ txt "↑ 加载更早回复"
+            _ -> emptyWidget
+        body = title <=> statusLine <=> hBorder <=> older <=> messageUI
         messageUI = drawMessageInterface st hs tId False ti False focused

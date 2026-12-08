@@ -56,7 +56,7 @@ import           Matterhorn.Types
 import           Matterhorn.Types.RichText ( findVerbatimChunk, makePermalink )
 import           Matterhorn.Types.Common
 import           Matterhorn.Windows.ViewMessage
-import qualified Matterhorn.State.ThreadWindow as TW
+import {-# SOURCE #-} qualified Matterhorn.State.ThreadWindow as TW
 
 
 getSelectedMessage :: Lens' ChatState (MessageInterface n i)

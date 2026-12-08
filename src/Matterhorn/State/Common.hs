@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 module Matterhorn.State.Common
   (
   -- * System interface
@@ -9,6 +10,7 @@ module Matterhorn.State.Common
 
   -- * Posts
   , installMessagesFromPosts
+  , messagesFromPosts
   , updatePostMap
 
   -- * Utilities
@@ -42,6 +44,7 @@ import qualified Control.Concurrent.STM as STM
 import           Control.Exception ( SomeException, try )
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
+import           Data.Foldable ( foldl' )
 import qualified Data.HashMap.Strict as HM
 import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
@@ -78,25 +81,27 @@ import           Matterhorn.Types.Common
 -- of this call.
 installMessagesFromPosts :: Maybe TeamId -> Posts -> MH Messages
 installMessagesFromPosts mTId postCollection = do
-  flags <- use (csResources.crFlaggedPosts)
-
-  -- Add all posts in this collection to the global post cache
   updatePostMap mTId postCollection
+  messagesFromPosts mTId postCollection
 
+-- | Convert an ordered page for a message interface without adding it
+-- to the global post cache.
+messagesFromPosts :: Maybe TeamId -> Posts -> MH Messages
+messagesFromPosts mTId postCollection = do
+  !flags <- use (csResources.crFlaggedPosts)
   mBaseUrl <- postBaseUrl mTId
-
-  hostname <- use (csResources.crConn.cdHostnameL)
+  !hostname <- use (csResources.crConn.cdHostnameL)
 
   -- Build the ordered list of posts. Note that postsOrder lists the
   -- posts most recent first, but we want most recent last.
   let postsInOrder = findPost <$> (Seq.reverse $ postsOrder postCollection)
-      mkClientPost p = toClientPost hostname mBaseUrl p (postId <$> parent p)
+      mkClientPost p = toClientPost hostname mBaseUrl p (postRootId p)
       clientPosts = mkClientPost <$> postsInOrder
 
-      addNext cp (msgs, us) =
+      addNext (!msgs, !us) cp =
           let (msg, mUsernames) = clientPostToMessage cp
           in (addMessage (maybeFlag flags msg) msgs, Set.union us mUsernames)
-      (ms, mentions) = foldr addNext (noMessages, mempty) clientPosts
+      (ms, mentions) = foldl' addNext (noMessages, mempty) clientPosts
 
   fetchMentionedUsers mentions
   return ms
@@ -105,9 +110,6 @@ installMessagesFromPosts mTId postCollection = do
           | Just (MessagePostId pId) <- msg^.mMessageId, pId `Set.member` flagSet
             = msg & mFlagged .~ True
           | otherwise = msg
-        parent x = do
-            parentId <- x^.postRootIdL
-            HM.lookup parentId (postCollection^.postsPostsL)
         findPost pId = case HM.lookup pId (postsPosts postCollection) of
             Nothing -> error $ "BUG: could not find post for post ID " <> show pId
             Just post -> post
@@ -123,7 +125,7 @@ updatePostMap mTId postCollection = do
   -- ordered post listing of "postsOrder."
   mBaseUrl <- postBaseUrl mTId
 
-  hostname <- use (csResources.crConn.cdHostnameL)
+  !hostname <- use (csResources.crConn.cdHostnameL)
 
   let postMap = HM.fromList
           [ ( pId

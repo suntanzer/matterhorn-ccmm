@@ -18,7 +18,7 @@ import           Data.Text.Encoding ( decodeUtf8, encodeUtf8 )
 import qualified Graphics.Vty as V
 import           Graphics.Vty.PictureToSpans ( displayOpsForPic )
 import           Graphics.Vty.Span ( SpanOp(TextSpan), textSpanText )
-import           Network.Mattermost.Types ( ChannelId(..), Id(..), Post(..), PostId(..), ServerTime(..), TeamId(..), UserId(..), timeFromServer )
+import           Network.Mattermost.Types ( ChannelId(..), Id(..), Post(..), PostId(..), Posts(..), ServerTime(..), TeamId(..), ThreadPage(..), UserId(..), timeFromServer )
 import           Network.Mattermost.WebSocket
 import           Test.Tasty
 import           Test.Tasty.HUnit
@@ -30,6 +30,7 @@ import           Matterhorn.Types.Posts ( ClientMessageType(..), ClientPostType(
 import           Matterhorn.Types.Core ( ChannelListGroupLabel(..), MessageId(..), Name(..), channelListGroupNames, isDingTalkChannelName )
 import           Matterhorn.Types.EditState ( AutocompletionType(ACUsers), AutocompleteState(..) )
 import           Matterhorn.ThreadStatus
+import           Matterhorn.State.ThreadWindow ( prepareThreadPage )
 import           Matterhorn.Draw.Autocomplete ( withAutocomplete )
 import           Matterhorn.Draw.Util ( ellipsize, fitText, insertMessageTransitions )
 import           Matterhorn.TimeUtils ( justBefore, utcTimezone )
@@ -49,6 +50,35 @@ ccmmTests = testGroup "CCMM"
         getPermalink base ("https://mm.example.com/fly/threads/" <> pid <> "?x=1") @?= hit
         getPermalink base ("https://mm.example.com/other/pl/" <> pid) @?= Nothing
         getPermalink base "https://mm.example.com/fly/pl/not-a-post-id" @?= Nothing
+    , testCase "thread paging uses the oldest reply, even with repeated timestamps" $ do
+        let channel = CI $ Id "channel"
+            newer = PI $ Id "newer"
+            older = PI $ Id "older"
+            oldest = PI $ Id "oldest"
+            replyAt = 1700000001000
+            wirePost pid parent at = A.object
+                [ "id" .= pid, "channel_id" .= channel, "user_id" .= ("author" :: T.Text)
+                , "root_id" .= parent, "message" .= ("text" :: T.Text), "type" .= ("" :: T.Text)
+                , "props" .= A.object [], "hashtags" .= ("" :: T.Text)
+                , "create_at" .= at, "update_at" .= at, "edit_at" .= (0 :: Int)
+                ]
+            wire next order = A.encode $ A.object
+                [ "has_next" .= next, "order" .= order
+                , "posts" .= HM.fromList [(root, wirePost root ("" :: T.Text) (replyAt - 1000))
+                                         , (newer, wirePost newer ("root" :: T.Text) replyAt)
+                                         , (older, wirePost older ("root" :: T.Text) replyAt)
+                                         , (oldest, wirePost oldest ("root" :: T.Text) replyAt)] ]
+        first <- decode $ wire True [root, newer, older]
+        let (initial, cursor) = prepareThreadPage root channel Nothing first
+        toList (postsOrder initial) @?= [root, newer, older]
+        cursor @?= Just (older, timeFromServer replyAt)
+        next <- decode $ wire False [root, older, oldest]
+        let (page, nextCursor) = prepareThreadPage root channel cursor next
+        toList (postsOrder page) @?= [oldest]
+        nextCursor @?= Nothing
+    , testCase "unpaginated thread responses have no continuation" $ do
+        page <- decode "{\"order\":[],\"posts\":{}}"
+        threadPageHasNext page @?= False
     , testCase "a username with a dot parses (no crash)" $
         let inlines = [ i | Para is <- toList (unBlocks (parseMarkdown Nothing "hi @john.doe ok")), i <- toList (unInlines is) ]
         in assertBool (show inlines) (EUser "john.doe" `elem` inlines)

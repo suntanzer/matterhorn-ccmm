@@ -980,6 +980,15 @@ instance A.FromJSON Posts where
     postsOrder <- v .:  "order"
     return Posts { .. }
 
+data ThreadPage = ThreadPage
+  { threadPagePosts :: Posts
+  , threadPageHasNext :: Bool
+  } deriving (Read, Show, Eq)
+
+instance A.FromJSON ThreadPage where
+  parseJSON value = A.withObject "ThreadPage" (\v ->
+    ThreadPage <$> A.parseJSON value <*> (v .:? "has_next" .!= False)) value
+
 --
 
 -- The JSON specification of times exchanged with the server are in

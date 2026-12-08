@@ -66,21 +66,21 @@ data TopicBrowser = TopicBrowser
 
 data TopicData = TopicData
     { topics :: TopicsResponse
-    , topicThreads :: HashMap PostId ThreadRow
-    , teamFollows :: HashMap TeamId (S.Set PostId)
+    , topicThreads :: !(HashMap PostId ThreadRow)
+    , teamFollows :: !(HashMap TeamId (S.Set PostId))
     , topicRequestError :: Maybe Text
     }
 
 data ThreadRow = ThreadRow
-    { rowId :: PostId
-    , rowChannel :: ChannelId
-    , rowChannelLabel :: Text
-    , rowAuthor :: Maybe UserId
-    , rowTitle :: Text
-    , rowActivity :: Integer
-    , rowReplies :: Int
-    , rowUnread :: Bool
-    , rowPreview :: Text
+    { rowId :: !PostId
+    , rowChannel :: !ChannelId
+    , rowChannelLabel :: !Text
+    , rowAuthor :: !(Maybe UserId)
+    , rowTitle :: !Text
+    , rowActivity :: !Integer
+    , rowReplies :: !Int
+    , rowUnread :: !Bool
+    , rowPreview :: !Text
     , rowSubtopic :: Maybe Text
     , rowRelated :: Bool
     }
@@ -171,11 +171,11 @@ data RootPost = RootPost PostId ChannelId (Maybe UserId) Text Integer
 data Followed = Followed PostId (Maybe RootPost) Int Integer Bool
 data CatalogEntry = CatalogEntry PostId Text Int Integer
 data ThreadPreview = ThreadPreview
-    { previewThread :: PostId
-    , previewPost :: PostId
-    , previewUser :: Maybe UserId
-    , previewMessage :: Text
-    , previewTime :: Integer
+    { previewThread :: !PostId
+    , previewPost :: !PostId
+    , previewUser :: !(Maybe UserId)
+    , previewMessage :: !Text
+    , previewTime :: !Integer
     } deriving (Eq, Show)
 
 instance FromJSON RootPost where
@@ -235,7 +235,7 @@ loadTopicData teams titleOf session = do
     byPreview <- fetchThreadPreviews (map rootId roots) session
     let byCatalog = HM.fromList [(pId, (label, replies, at)) | CatalogEntry pId label replies at <- catalog]
         makeRow (RootPost pId cId author message created) =
-            ThreadRow pId cId channel author (titleOf message) (maximum [created, catalogAt, followAt, previewAt])
+            ThreadRow pId cId channel author (T.copy $ titleOf message) (maximum [created, catalogAt, followAt, previewAt])
                 (if followAt >= catalogAt then followReplies else catalogReplies) unread
                 preview Nothing False
             where
@@ -244,7 +244,9 @@ loadTopicData teams titleOf session = do
                 (followReplies, followAt, unread) = case HM.lookup pId followed of
                     Nothing -> (0, 0, False)
                     Just (Followed _ _ replies at isUnread) -> (replies, at, isUnread)
-    return $ TopicData topicInfo (HM.fromList [(rootId root, makeRow root) | root <- roots])
+    -- Materialize the row fields on the worker so the UI retains the
+    -- titles and previews, without deferred lookups into the raw payloads.
+    return $! TopicData topicInfo (HM.fromList [(rootId root, makeRow root) | root <- roots])
         (HM.fromList [(tId, S.fromList [pId | Followed pId _ _ _ _ <- entries]) | (tId, entries) <- follows])
         (either Just (const Nothing) topicResult)
     where

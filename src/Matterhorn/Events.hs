@@ -160,7 +160,14 @@ onAppEvent (BridgeStatusTick tick) = do
     forM_ collapsedRepaint invalidateChannelRenderingCache
     let refreshBrowser = browserVisible && minuteChanged
     when refreshBrowser $ refreshTopics False
-    unless (line previous /= line now || not (null changedRoots) || refreshBrowser || isJust collapsedRepaint)
+    lastTrim <- use csMessageHistoryTrimmedAt
+    historyChanged <- if now - lastTrim >= 60000
+                      then do
+                          csMessageHistoryTrimmedAt .= now
+                          maintainMessageHistory
+                      else return False
+    unless (line previous /= line now || not (null changedRoots) || refreshBrowser ||
+            isJust collapsedRepaint || historyChanged)
         mhContinueWithoutRedraw
 onAppEvent (RespEvent (Work label f)) = do
     mhLog LogAsyncWork $ T.pack $ "onAppEvent: running work from async: " <> show label

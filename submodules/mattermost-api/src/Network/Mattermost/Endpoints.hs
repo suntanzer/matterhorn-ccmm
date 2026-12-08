@@ -707,6 +707,20 @@ mmGetThread :: PostId -> Session -> IO Posts
 mmGetThread postId =
   inGet (printf "/posts/%s/thread" postId) noBody jsonResponse
 
+-- | Get the newest replies, or the replies older than the given cursor.
+-- The server requires fromCreateAt when fromPost is supplied.
+mmGetThreadPage :: PostId -> Int -> Maybe (PostId, ServerTime) -> Session -> IO ThreadPage
+mmGetThreadPage root pageSize cursor =
+  inGet (printf "/posts/%s/thread?%s" root query) noBody jsonResponse
+  where
+    query = mkQueryString $
+      [ Just ("perPage", show pageSize)
+      , Just ("direction", "up")
+      , Just ("collapsedThreads", "true")
+      , (\(pId, _) -> ("fromPost", T.unpack $ idString pId)) <$> cursor
+      , (\(_, created) -> ("fromCreateAt", show $ timeToServer created)) <$> cursor
+      ]
+
 -- | Update a post. Only the fields listed below are updatable, omitted
 --   fields will be treated as blank.
 --

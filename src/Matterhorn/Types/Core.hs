@@ -59,6 +59,7 @@ data Name =
     | ThreadBrowserList TeamId
     | ThreadBrowserRow PostId
     | ThreadBrowserBack
+    | ThreadLoadOlder
     | ThreadBrowserFilter
     | ThreadBrowserFilterItem Int
     | ThreadBrowserFilterList TeamId
