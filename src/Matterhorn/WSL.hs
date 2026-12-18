@@ -9,6 +9,9 @@ module Matterhorn.WSL
   , looksLikeWindowsPath
   , unquotePath
   , macClipboardFiles
+  , waylandSession
+  , waylandCopyText
+  , waylandClipboardFiles
   )
 where
 
@@ -19,12 +22,16 @@ import qualified Control.Exception as E
 import qualified Data.ByteString as BS
 import           Data.Bits ( shiftL, shiftR, (.&.), (.|.) )
 import qualified Data.Char as C
-import           Data.List ( isInfixOf )
+import           Data.List ( isInfixOf, stripPrefix )
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.Encoding.Error as T
+import           Data.Time ( defaultTimeLocale, formatTime, getZonedTime )
+import           System.Directory ( findExecutable, getTemporaryDirectory )
+import           System.Environment ( lookupEnv )
 import           System.Exit ( ExitCode(..) )
-import           System.IO ( IOMode(..), hClose, hSetBinaryMode, withFile )
+import           System.FilePath ( (</>) )
+import           System.IO ( IOMode(..), hClose, hSetBinaryMode, withBinaryFile, withFile )
 import           System.Process ( CreateProcess(..), StdStream(..), createProcess
                                 , proc, readProcessWithExitCode, waitForProcess )
 
@@ -174,3 +181,64 @@ macClipboardScript = T.unlines
     , "  end try"
     , "end try"
     ]
+
+-- | A Wayland desktop session with wl-clipboard installed (e.g. Fedora
+-- GNOME), where the X11 tools that Hclip uses are not available.
+waylandSession :: IO Bool
+waylandSession = do
+    display <- lookupEnv "WAYLAND_DISPLAY"
+    tool <- findExecutable "wl-copy"
+    return $ maybe False (not . null) display && isJust tool
+
+-- | Put text on the Wayland clipboard with wl-copy.
+waylandCopyText :: Text -> IO (Either Text ())
+waylandCopyText t = do
+    r <- E.try $ do
+        (Just hIn, _, _, ph) <- createProcess (proc "wl-copy" []) { std_in = CreatePipe }
+        hSetBinaryMode hIn True
+        BS.hPut hIn $ T.encodeUtf8 t
+        hClose hIn
+        waitForProcess ph
+    return $ case r of
+        Left (e :: E.SomeException) -> Left $ "wl-copy failed: " <> T.pack (show e)
+        Right ExitSuccess -> Right ()
+        Right (ExitFailure n) -> Left $ "wl-copy exited with " <> T.pack (show n)
+
+-- | Files copied in the file manager (text/uri-list), or a copied image
+-- / screenshot saved as a PNG in the temp folder, via wl-paste.
+waylandClipboardFiles :: IO (Either Text [FilePath])
+waylandClipboardFiles = do
+    types <- E.try $ readProcessWithExitCode "wl-paste" ["--list-types"] ""
+    case types of
+        Left (e :: E.SomeException) -> return $ Left $ "wl-paste failed: " <> T.pack (show e)
+        Right (ExitFailure _, _, _) -> return $ Right []
+        Right (ExitSuccess, out, _)
+            | "text/uri-list" `elem` lines out -> do
+                r <- E.try $ readProcessWithExitCode "wl-paste" ["--no-newline", "--type", "text/uri-list"] ""
+                return $ case r of
+                    Right (ExitSuccess, uris, _) ->
+                        Right [ percentDecode p | l <- lines uris
+                              , Just p <- [stripPrefix "file://" (filter (/= '\r') l)] ]
+                    Left (e :: E.SomeException) -> Left $ "wl-paste failed: " <> T.pack (show e)
+                    Right (ExitFailure _, _, err) -> Left $ T.strip $ T.pack err
+            | "image/png" `elem` lines out -> do
+                tmp <- getTemporaryDirectory
+                stamp <- formatTime defaultTimeLocale "%Y%m%d-%H%M%S" <$> getZonedTime
+                let path = tmp </> ("screenshot-" <> stamp <> ".png")
+                r <- E.try $ withBinaryFile path WriteMode $ \h -> do
+                    (_, _, _, ph) <- createProcess (proc "wl-paste" ["--type", "image/png"]) { std_out = UseHandle h }
+                    waitForProcess ph
+                return $ case r of
+                    Right ExitSuccess -> Right [path]
+                    Right (ExitFailure n) -> Left $ "wl-paste exited with " <> T.pack (show n)
+                    Left (e :: E.SomeException) -> Left $ "wl-paste failed: " <> T.pack (show e)
+            | otherwise -> return $ Right []
+
+-- | Decode %XX escapes in a file:// URI path (UTF-8).
+percentDecode :: String -> FilePath
+percentDecode = T.unpack . T.decodeUtf8With T.lenientDecode . BS.pack . go
+    where
+        go ('%':a:b:rest) | C.isHexDigit a, C.isHexDigit b =
+            fromIntegral (C.digitToInt a * 16 + C.digitToInt b) : go rest
+        go (c:rest) = map fromIntegral (BS.unpack (T.encodeUtf8 (T.singleton c))) <> go rest
+        go [] = []

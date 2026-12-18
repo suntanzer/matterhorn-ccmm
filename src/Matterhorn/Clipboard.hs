@@ -11,13 +11,24 @@ import qualified Data.Text as T
 import           System.Hclip ( setClipboard, ClipboardException(..) )
 
 import           Matterhorn.Types
-import           Matterhorn.WSL ( isWSL, wslCopyText )
+import           Matterhorn.WSL ( isWSL, waylandCopyText, waylandSession, wslCopyText )
 
 
 copyToClipboard :: Text -> MH ()
 copyToClipboard txt = do
   wsl <- liftIO isWSL
-  if wsl then copyViaWindows txt else copyViaHclip txt
+  wayland <- liftIO waylandSession
+  if wsl then copyViaWindows txt
+  else if wayland then copyVia waylandCopyText txt
+  else copyViaHclip txt
+
+-- | Copy with a native clipboard tool (wl-copy on Wayland desktops).
+copyVia :: (Text -> IO (Either Text ())) -> Text -> MH ()
+copyVia tool txt = do
+  result <- liftIO $ tool txt
+  case result of
+    Left err -> mhError $ ClipboardError err
+    Right () -> return ()
 
 -- | Under WSL there is no X11 clipboard; use the Windows one.
 copyViaWindows :: Text -> MH ()

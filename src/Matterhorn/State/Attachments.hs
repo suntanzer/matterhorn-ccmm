@@ -28,7 +28,7 @@ import           System.Environment ( lookupEnv )
 
 import           Matterhorn.State.Async ( AsyncPriority(..), doAsyncWith )
 import           Matterhorn.Types
-import           Matterhorn.WSL ( isWSL, macClipboardFiles, toLinuxPath, unquotePath, wslClipboardFiles )
+import           Matterhorn.WSL ( isWSL, macClipboardFiles, toLinuxPath, unquotePath, waylandClipboardFiles, waylandSession, wslClipboardFiles )
 import           System.Info ( os )
 
 validateAttachmentPath :: FilePath -> IO (Maybe FilePath)
@@ -90,11 +90,13 @@ attachFileByPath which txtPath = do
 attachFromClipboard :: Lens' ChatState (MessageInterface Name i) -> MH ()
 attachFromClipboard which = do
     wsl <- liftIO isWSL
+    wayland <- liftIO waylandSession
     let reader | wsl = Just wslClipboardFiles
                | os == "darwin" = Just macClipboardFiles
+               | wayland = Just waylandClipboardFiles
                | otherwise = Nothing
     case reader of
-      Nothing -> mhError $ GenericError "Pasting files and images needs Windows (WSL) or macOS."
+      Nothing -> mhError $ GenericError "Pasting files and images needs Windows (WSL), macOS or a Wayland desktop with wl-clipboard."
       Just readClipboard -> doAsyncWith Preempt $ do
         result <- readClipboard
         return $ Just $ Work "attachFromClipboard" $ case result of

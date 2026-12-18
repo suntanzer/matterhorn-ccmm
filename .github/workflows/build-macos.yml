@@ -1,4 +1,4 @@
-name: build-macos
+name: build
 on:
   push:
     branches: [main]
@@ -47,3 +47,40 @@ jobs:
         with:
           name: matterhorn-macos-${{ matrix.arch }}
           path: matterhorn-macos-${{ matrix.arch }}.tar.gz
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgmp-dev zlib1g-dev libncurses-dev libffi-dev
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.6.7"
+          cabal-version: "latest"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.local/state/cabal/store
+            dist-newstyle
+          key: linux-ghc967-${{ hashFiles('**/*.cabal', 'cabal.project') }}-${{ github.sha }}
+          restore-keys: linux-ghc967-
+      - run: cabal update
+      - run: cabal build -j exe:matterhorn
+      - run: cabal test -j --test-show-details=direct
+      - name: Package
+        run: |
+          set -eu
+          BIN=$(cabal list-bin exe:matterhorn)
+          OUT=out/matterhorn-linux-x86_64
+          mkdir -p "$OUT"
+          cp "$BIN" "$OUT/matterhorn"
+          strip "$OUT/matterhorn"
+          cp macos/theme.ini macos/char_widths.txt "$OUT/"
+          ldd "$OUT/matterhorn"
+          "$OUT/matterhorn" --version
+          tar -C out -czf matterhorn-linux-x86_64.tar.gz matterhorn-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: matterhorn-linux-x86_64
+          path: matterhorn-linux-x86_64.tar.gz
